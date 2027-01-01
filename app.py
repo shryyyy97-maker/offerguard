@@ -1,3 +1,5 @@
+import csv
+import io
 import os
 import re
 import secrets
@@ -121,7 +123,10 @@ INDEX_HTML = BASE_TEMPLATE.replace(
 </div>
 
 <div class="card">
-  <h2>Reported Blacklist ({{ blacklist|length }})</h2>
+  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+    <h2 style="margin:0;">Reported Blacklist ({{ blacklist|length }})</h2>
+    <a class="btn btn-secondary" href="{{ url_for('export_blacklist') }}">Export CSV</a>
+  </div>
   <table>
     <thead><tr><th>Identifier</th><th>Scam Type</th><th>Reports</th></tr></thead>
     <tbody>
@@ -153,6 +158,7 @@ SCAN_RESULT_HTML = BASE_TEMPLATE.replace(
 <div class="card">
   <h2>1930 Cybercrime Report Draft</h2>
   <pre id="draft-text">{{ draft_text }}</pre>
+  <button type="button" class="btn-secondary" onclick="navigator.clipboard.writeText(document.getElementById('draft-text').innerText); this.textContent='Copied!';">Copy Draft</button>
   <form method="post" action="{{ url_for('download_draft') }}" style="display:inline;">
     <input type="hidden" name="text" value="{{ draft_text }}">
     <button type="submit">Download 1930 Draft (.txt)</button>
@@ -258,6 +264,18 @@ def init_db() -> None:
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def normalize_identifier(raw: str) -> str:
+    val = raw.strip().lower()
+    val = re.sub(r"^https?://", "", val)
+    val = val.split("/")[0].strip()
+    if re.fullmatch(r"[\d\s+\-()]{7,}", val):
+        digits = re.sub(r"\D", "", val)
+        if len(digits) >= 10:
+            return digits[-10:]
+        return digits
+    return val
 
 
 def scan_job_message(message: str, company: str = "", sender: str = "", amount_asked: str = "") -> dict:
@@ -422,9 +440,9 @@ def update_opinion_status(code: str):
 
 @app.route("/report-scam", methods=["POST"])
 def report_scam():
-    identifier = request.form.get("identifier", "").strip().lower()
+    identifier = normalize_identifier(request.form.get("identifier", ""))
     scam_type = request.form.get("scam_type", "Fake Registration Fee").strip()
-    if not identifier:
+    if len(identifier) < 4:
         return redirect(url_for("index"))
 
     db = get_db()
@@ -452,6 +470,26 @@ def download_draft():
         draft_text,
         mimetype="text/plain; charset=utf-8",
         headers={"Content-Disposition": "attachment; filename=offerguard_1930_draft.txt"},
+    )
+
+
+@app.route("/export-blacklist")
+def export_blacklist():
+    db = get_db()
+    rows = db.execute(
+        "SELECT identifier, scam_type, report_count, updated_utc FROM blacklist ORDER BY report_count DESC, id DESC"
+    ).fetchall()
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["identifier", "scam_type", "report_count", "updated_utc"])
+    for row in rows:
+        writer.writerow([row["identifier"], row["scam_type"], row["report_count"], row["updated_utc"]])
+
+    return Response(
+        output.getvalue(),
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=offerguard_blacklist.csv"},
     )
 
 
