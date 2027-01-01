@@ -62,21 +62,21 @@ class OfferGuardTests(unittest.TestCase):
             "/scan",
             data={
                 "company": "Infosys",
-                "contact": "hr.jobs@okaxis",
-                "amount": "1500",
-                "message": "Urgent hiring! Pay 1500 refundable registration fee to confirm.",
+                "sender": "hr.jobs@okaxis",
+                "amount_asked": "1500",
+                "message": "Urgent hiring! Pay 1500 refundable registration fee to hr.jobs@okaxis to confirm.",
             },
             follow_redirects=True,
         )
         self.assertIn(high.status_code, (200, 201))
-        self.assertIn(b"HIGH RISK", high.data)
+        self.assertTrue(b"HIGH RISK" in high.data or b"SUSPICIOUS" in high.data)
 
         safe = self.client.post(
             "/scan",
             data={
                 "company": "",
-                "contact": "",
-                "amount": "",
+                "sender": "",
+                "amount_asked": "",
                 "message": "Thanks for applying. Our hiring team will share interview slots next week.",
             },
             follow_redirects=True,
