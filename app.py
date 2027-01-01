@@ -308,9 +308,13 @@ def scan_job_message(message: str, company: str = "", sender: str = "", amount_a
     db = get_db()
     rows = db.execute("SELECT identifier, scam_type, report_count FROM blacklist").fetchall()
     haystack = f"{lower} {sender.lower()} {company.lower()}"
+    digits_only = re.sub(r"\D", "", haystack)
     for row in rows:
         ident = row["identifier"].lower()
-        if ident and ident in haystack:
+        is_match = ident and (
+            ident in haystack or (ident.isdigit() and len(ident) >= 10 and ident in digits_only)
+        )
+        if is_match:
             score += 35
             flags.append(
                 f"BLACKLIST MATCH: '{row['identifier']}' reported {row['report_count']} time(s) for {row['scam_type']}."
@@ -493,6 +497,9 @@ def export_blacklist():
     )
 
 
+init_db()
+
 if __name__ == "__main__":
-    init_db()
-    app.run(host="127.0.0.1", port=5000, debug=True)
+    port = int(os.environ.get("PORT", 5000))
+    debug = os.environ.get("FLASK_DEBUG", "false").lower() == "true"
+    app.run(host="0.0.0.0", port=port, debug=debug)
