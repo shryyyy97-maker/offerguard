@@ -1,5 +1,7 @@
 # OfferGuard
 
+[![Tests](https://github.com/shryyyy97-maker/offerguard/actions/workflows/tests.yml/badge.svg)](https://github.com/shryyyy97-maker/offerguard/actions/workflows/tests.yml)
+
 OfferGuard is a Flask-based job-offer and recruiter-message fraud detection web app with SQLite storage, identifier normalization, shared blacklist reporting/CSV export, Second Opinion card tracking, and 1930 cybercrime report draft generation.
 
 ## Live Deployment
