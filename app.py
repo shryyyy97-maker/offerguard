@@ -1,503 +1,460 @@
-from pathlib import Path
+import os
 import re
 import secrets
 import sqlite3
-from flask import Flask, redirect, render_template_string, request, url_for
-
-BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "offerguard.db"
+from datetime import datetime, timezone
+from flask import Flask, Response, g, redirect, render_template_string, request, url_for
 
 app = Flask(__name__)
 
-SHARED_STYLES = """
-  <style>
-    body {
-      font-family: Arial, sans-serif;
-      max-width: 880px;
-      margin: 32px auto;
-      padding: 0 16px;
-      background: #f6f7f9;
-      color: #1f2937;
-    }
-    .card {
-      background: #fff;
-      border-radius: 10px;
-      padding: 20px;
-      margin-bottom: 20px;
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
-    }
-    .grid-2 {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 12px;
-    }
-    textarea, input, select {
-      width: 100%;
-      padding: 10px;
-      margin: 6px 0 14px;
-      border: 1px solid #cbd5e1;
-      border-radius: 6px;
-      box-sizing: border-box;
-      background: #fff;
-    }
-    button {
-      background: #111827;
-      color: #fff;
-      border: none;
-      padding: 10px 16px;
-      border-radius: 6px;
-      cursor: pointer;
-      margin-right: 8px;
-    }
-    button:hover { background: #374151; }
-    button.secondary { background: #4b5563; }
-    .badge {
-      display: inline-block;
-      padding: 4px 10px;
-      border-radius: 999px;
-      font-weight: bold;
-      font-size: 0.85rem;
-    }
-    .badge-high, .badge-scam { background: #fee2e2; color: #991b1b; }
-    .badge-suspicious, .badge-pending { background: #fef3c7; color: #92400e; }
-    .badge-safe { background: #dcfce7; color: #166534; }
-    .flash {
-      background: #ecfdf5;
-      border: 1px solid #6ee7b7;
-      color: #065f46;
-      padding: 12px 14px;
-      border-radius: 8px;
-      margin-bottom: 16px;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.92rem;
-    }
-    th, td {
-      text-align: left;
-      padding: 10px 8px;
-      border-bottom: 1px solid #e5e7eb;
-      vertical-align: top;
-    }
-    th { color: #4b5563; font-weight: 600; }
-    pre {
-      background: #f1f5f9;
-      padding: 12px;
-      border-radius: 6px;
-      white-space: pre-wrap;
-    }
-    a { color: #1d4ed8; text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    .meta-row { margin: 8px 0; }
-  </style>
-"""
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(BASE_DIR, "offerguard.db")
 
-HTML_TEMPLATE = """
-<!doctype html>
+BASE_TEMPLATE = """<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OfferGuard</title>
-  """ + SHARED_STYLES + """
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; color: #111827; background: #f9fafb; }
+    header { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid #e5e7eb; padding-bottom: 0.75rem; margin-bottom: 1.5rem; }
+    nav a { margin-right: 1rem; color: #2563eb; text-decoration: none; font-weight: 500; }
+    .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 8px; padding: 1.25rem; margin-bottom: 1.25rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; }
+    textarea, input, select { width: 100%; box-sizing: border-box; padding: 0.6rem; border: 1px solid #d1d5db; border-radius: 6px; font: inherit; margin-top: 0.35rem; margin-bottom: 0.75rem; }
+    button, .btn { display: inline-block; background: #111827; color: #fff; border: none; border-radius: 6px; padding: 0.55rem 1rem; font: inherit; cursor: pointer; text-decoration: none; }
+    .btn-secondary { background: #4b5563; }
+    .btn-danger { background: #b91c1c; }
+    .btn-safe { background: #15803d; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+    th, td { text-align: left; padding: 0.55rem; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+    pre { background: #f3f4f6; padding: 1rem; border-radius: 6px; white-space: pre-wrap; word-break: break-word; }
+    .badge { display: inline-block; padding: 0.2rem 0.55rem; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
+    .HIGH { background: #fee2e2; color: #991b1b; }
+    .SUSPICIOUS { background: #fef3c7; color: #92400e; }
+    .SAFE { background: #dcfce7; color: #166534; }
+    .PENDING { background: #e5e7eb; color: #374151; }
+    .SCAM { background: #fee2e2; color: #991b1b; }
+  </style>
 </head>
 <body>
-  <h1>OfferGuard</h1>
-  <p>Job-offer &amp; task-scam scanner, Second Opinion card generator, shared blacklist, and 1930 report draft.</p>
+  <header>
+    <div>
+      <h1 style="margin:0;">OfferGuard</h1>
+      <small>Job-offer &amp; task-scam scanner, Second Opinion card generator, shared blacklist, and 1930 report draft.</small>
+    </div>
+    <nav>
+      <a href="{{ url_for('index') }}">Dashboard</a>
+      <a href="{{ url_for('second_opinion_new') }}">Second Opinion</a>
+    </nav>
+  </header>
+  {% block content %}{% endblock %}
+</body>
+</html>
+"""
 
-  {% if notice %}
-    <div class="flash">{{ notice }}</div>
-  {% endif %}
-
+INDEX_HTML = BASE_TEMPLATE.replace(
+    "{% block content %}{% endblock %}",
+    """
+<div class="grid">
   <div class="card">
     <h2>1. Scan a Job Offer / Message</h2>
-    <form method="post" action="/scan">
-      <textarea name="message" rows="5" placeholder="Paste WhatsApp, email, or Telegram recruiter message..." required>{{ message or '' }}</textarea>
+    <form method="post" action="{{ url_for('scan_message') }}">
+      <label>Company Claimed (optional)</label>
+      <input name="company" placeholder="e.g., Infosys">
+      <label>Sender / Recruiter Contact (optional)</label>
+      <input name="sender" placeholder="e.g., hr.jobs@okaxis">
+      <label>Amount Asked (optional)</label>
+      <input name="amount_asked" placeholder="e.g., 1500">
+      <textarea name="message" rows="4" required placeholder="Paste WhatsApp, email, or Telegram recruiter message..."></textarea>
       <button type="submit">Scan Message</button>
     </form>
-
-    {% if result %}
-      <hr>
-      {% set verdict_class = 'badge-high' if result.verdict == 'HIGH RISK' else ('badge-suspicious' if result.verdict == 'SUSPICIOUS' else 'badge-safe') %}
-      <p>Verdict: <span class="badge {{ verdict_class }}">{{ result.verdict }}</span> ({{ result.risk_score }}/100)</p>
-      <ul>
-        {% for flag in result.flags %}
-          <li>{{ flag }}</li>
-        {% else %}
-          <li>No major red flags detected.</li>
-        {% endfor %}
-      </ul>
-
-      <h3>Create "Second Opinion" Card</h3>
-      <form method="post" action="/second-opinion">
-        <input type="hidden" name="red_flags" value="{{ ' | '.join(result.flags) }}">
-        <div class="grid-2">
-          <div>
-            <label>Company claimed</label>
-            <input name="company" placeholder="e.g., Infosys" required>
-          </div>
-          <div>
-            <label>Recruiter email / UPI / phone</label>
-            <input name="sender" placeholder="e.g., hr.jobs@okaxis">
-          </div>
-          <div>
-            <label>Fee or deposit asked</label>
-            <input name="amount" placeholder="e.g., ₹1,500">
-          </div>
-        </div>
-        <button type="submit">Generate Share Code</button>
-      </form>
-
-      <h3>1930 / Cybercrime Draft</h3>
-      <pre>Incident: Suspected fake job/task recruitment
-Risk Verdict: {{ result.verdict }} ({{ result.risk_score }}/100)
-Indicators: {{ '; '.join(result.flags) if result.flags else 'None' }}
-Message Excerpt: {{ (message or '')[:300] }}</pre>
-    {% endif %}
-  </div>
-
-  <div class="grid-2">
-    <div class="card">
-      <h2>2. Check a Second Opinion Card</h2>
-      <form method="get" action="/opinion">
-        <label>Share code</label>
-        <input name="code" placeholder="e.g., B605609F" required>
-        <button type="submit">Open Card</button>
-      </form>
-    </div>
-
-    <div class="card">
-      <h2>3. Report to Shared Blacklist</h2>
-      <form method="post" action="/report-scam">
-        <label>Recruiter email, UPI ID, phone, or domain</label>
-        <input name="identifier" placeholder="e.g., hr.jobs@okaxis" required>
-        <label>Scam type</label>
-        <select name="scam_type">
-          <option value="Fake Registration Fee">Fake Registration Fee</option>
-          <option value="Task / Crypto Scam">Task / Crypto Scam</option>
-          <option value="Spoofed Domain">Spoofed Domain</option>
-          <option value="Impersonation">Impersonation</option>
-        </select>
-        <button type="submit">Add / Increment Blacklist</button>
-      </form>
-    </div>
   </div>
 
   <div class="card">
-    <h2>Recent Scan History</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>When (UTC)</th>
-          <th>Verdict</th>
-          <th>Score</th>
-          <th>Message Excerpt</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for row in scan_logs %}
-          {% set v_class = 'badge-high' if row['verdict'] == 'HIGH RISK' else ('badge-suspicious' if row['verdict'] == 'SUSPICIOUS' else 'badge-safe') %}
-          <tr>
-            <td>{{ row['created_at'] }}</td>
-            <td><span class="badge {{ v_class }}">{{ row['verdict'] }}</span></td>
-            <td>{{ row['risk_score'] }}/100</td>
-            <td>{{ row['input_text'][:110] }}{% if row['input_text']|length > 110 %}...{% endif %}</td>
-          </tr>
-        {% else %}
-          <tr><td colspan="4">No scans logged yet.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-
-  <div class="card">
-    <h2>Reported Blacklist ({{ blacklist|length }})</h2>
-    <table>
-      <thead>
-        <tr>
-          <th>Identifier</th>
-          <th>Scam Type</th>
-          <th>Reports</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for item in blacklist %}
-          <tr>
-            <td><code>{{ item['identifier'] }}</code></td>
-            <td>{{ item['scam_type'] }}</td>
-            <td>{{ item['report_count'] }}</td>
-          </tr>
-        {% else %}
-          <tr><td colspan="3">No entries in blacklist.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</body>
-</html>
-"""
-
-OPINION_TEMPLATE = """
-<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <title>Second Opinion {{ card['share_code'] }}</title>
-  """ + SHARED_STYLES + """
-</head>
-<body>
-  <div class="card">
-    {% set s_class = 'badge-scam' if card['status'] == 'SCAM' else ('badge-safe' if card['status'] == 'SAFE' else 'badge-pending') %}
-    <h2>Second Opinion Card: <code>{{ card['share_code'] }}</code></h2>
-    <p class="meta-row"><strong>Status:</strong> <span class="badge {{ s_class }}">{{ card['status'] }}</span></p>
-    <p class="meta-row"><strong>Company Claimed:</strong> {{ card['company_claimed'] }}</p>
-    <p class="meta-row"><strong>Sender:</strong> {{ card['sender_email'] or 'N/A' }}</p>
-    <p class="meta-row"><strong>Amount Asked:</strong> {{ card['amount_asked'] or 'None' }}</p>
-    <p class="meta-row"><strong>Red Flags:</strong> {{ card['red_flags'] or 'None' }}</p>
-    <p class="meta-row"><strong>Created (UTC):</strong> {{ card['created_at'] }}</p>
-
-    <hr>
-    <form method="post" action="/opinion/{{ card['share_code'] }}/status">
-      <button name="status" value="SCAM">Mark as SCAM</button>
-      <button name="status" value="SAFE" class="secondary">Mark as SAFE</button>
+    <h2>2. Check a Second Opinion Card</h2>
+    <form method="get" action="{{ url_for('opinion_lookup') }}">
+      <label>Share code</label>
+      <input name="code" required placeholder="e.g., B605609F" style="text-transform:uppercase;">
+      <button type="submit">Open Card</button>
     </form>
-    <p style="margin-top: 16px;"><a href="/">Back to Scanner</a></p>
+    <hr style="margin:1rem 0; border:none; border-top:1px solid #e5e7eb;">
+    <a class="btn btn-secondary" href="{{ url_for('second_opinion_new') }}">Create New Card</a>
   </div>
-</body>
-</html>
-"""
+
+  <div class="card">
+    <h2>3. Report to Shared Blacklist</h2>
+    <form method="post" action="{{ url_for('report_scam') }}">
+      <label>Recruiter email, UPI ID, phone, or domain</label>
+      <input name="identifier" required placeholder="e.g., hr.jobs@okaxis">
+      <label>Scam type</label>
+      <select name="scam_type">
+        <option>Fake Registration Fee</option>
+        <option>Spoofed Domain</option>
+        <option>Task Scam</option>
+        <option>Impersonation</option>
+      </select>
+      <button type="submit">Add / Increment Blacklist</button>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Recent Scan History</h2>
+  <table>
+    <thead><tr><th>When (UTC)</th><th>Verdict</th><th>Score</th><th>Message Excerpt</th><th>Card</th></tr></thead>
+    <tbody>
+      {% for row in scans %}
+      <tr>
+        <td>{{ row['created_utc'] }}</td>
+        <td><span class="badge {{ 'HIGH' if row['verdict'] == 'HIGH RISK' else row['verdict'] }}">{{ row['verdict'] }}</span></td>
+        <td>{{ row['score'] }}/100</td>
+        <td>{{ row['excerpt'] }}</td>
+        <td>{% if row['card_code'] %}<a href="{{ url_for('view_opinion', code=row['card_code']) }}">{{ row['card_code'] }}</a>{% else %}-{% endif %}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5">No scans yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>Reported Blacklist ({{ blacklist|length }})</h2>
+  <table>
+    <thead><tr><th>Identifier</th><th>Scam Type</th><th>Reports</th></tr></thead>
+    <tbody>
+      {% for item in blacklist %}
+      <tr>
+        <td>{{ item['identifier'] }}</td>
+        <td>{{ item['scam_type'] }}</td>
+        <td>{{ item['report_count'] }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="3">No entries yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+""",
+)
+
+SCAN_RESULT_HTML = BASE_TEMPLATE.replace(
+    "{% block content %}{% endblock %}",
+    """
+<div class="card">
+  <h2>Scan Result</h2>
+  <p><strong>Verdict:</strong> <span class="badge {{ 'HIGH' if result.verdict == 'HIGH RISK' else result.verdict }}">{{ result.verdict }}</span> ({{ result.score }}/100)</p>
+  <p><strong>Second Opinion Code:</strong> <a href="{{ url_for('view_opinion', code=card_code) }}">{{ card_code }}</a></p>
+  <p><strong>Red Flags:</strong> {{ " | ".join(result.flags) if result.flags else "None detected" }}</p>
+</div>
+
+<div class="card">
+  <h2>1930 Cybercrime Report Draft</h2>
+  <pre id="draft-text">{{ draft_text }}</pre>
+  <form method="post" action="{{ url_for('download_draft') }}" style="display:inline;">
+    <input type="hidden" name="text" value="{{ draft_text }}">
+    <button type="submit">Download 1930 Draft (.txt)</button>
+  </form>
+  <a class="btn btn-secondary" href="{{ url_for('index') }}">Back to Dashboard</a>
+</div>
+""",
+)
+
+OPINION_HTML = BASE_TEMPLATE.replace(
+    "{% block content %}{% endblock %}",
+    """
+<div class="card">
+  <h2>Second Opinion Card: {{ card['code'] }}</h2>
+  <p><strong>Status:</strong> <span class="badge {{ card['status'] }}">{{ card['status'] }}</span></p>
+  <p><strong>Company Claimed:</strong> {{ card['company'] or 'N/A' }}</p>
+  <p><strong>Sender:</strong> {{ card['sender'] or 'N/A' }}</p>
+  <p><strong>Amount Asked:</strong> {{ card['amount_asked'] or 'N/A' }}</p>
+  <p><strong>Red Flags:</strong> {{ card['flags'] or 'None' }}</p>
+  <p><strong>Created (UTC):</strong> {{ card['created_utc'] }}</p>
+  <form method="post" action="{{ url_for('update_opinion_status', code=card['code']) }}" style="display:flex; gap:0.5rem; margin-top:1rem;">
+    <button class="btn-danger" name="status" value="SCAM" type="submit">Mark as SCAM</button>
+    <button class="btn-safe" name="status" value="SAFE" type="submit">Mark as SAFE</button>
+    <button class="btn-secondary" name="status" value="PENDING" type="submit">Mark as PENDING</button>
+    <a class="btn btn-secondary" href="{{ url_for('index') }}">Back to Scanner</a>
+  </form>
+</div>
+""",
+)
+
+OPINION_NEW_HTML = BASE_TEMPLATE.replace(
+    "{% block content %}{% endblock %}",
+    """
+<div class="card">
+  <h2>Create Second Opinion Card</h2>
+  <form method="post">
+    <label>Company Claimed</label>
+    <input name="company" placeholder="e.g., Infosys">
+    <label>Sender / Recruiter Contact</label>
+    <input name="sender" placeholder="e.g., hr.jobs@okaxis">
+    <label>Amount Asked</label>
+    <input name="amount_asked" placeholder="e.g., 1500">
+    <label>Red Flags</label>
+    <textarea name="flags" rows="3" placeholder="Summarize why this looks suspicious..."></textarea>
+    <button type="submit">Generate Card</button>
+    <a class="btn btn-secondary" href="{{ url_for('index') }}">Cancel</a>
+  </form>
+</div>
+""",
+)
 
 
-def init_sqlite_db():
+def get_db() -> sqlite3.Connection:
+    if "db" not in g:
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        g.db = conn
+    return g.db
+
+
+@app.teardown_appcontext
+def close_db(error=None):
+    db = g.pop("db", None)
+    if db is not None:
+        db.close()
+
+
+def init_db() -> None:
     conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS reported_scams (
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS blacklist (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            identifier TEXT NOT NULL UNIQUE,
+            identifier TEXT UNIQUE NOT NULL,
             scam_type TEXT NOT NULL,
-            report_count INTEGER DEFAULT 1
-        )
-    """)
-    cur.execute("""
-        CREATE TABLE IF NOT EXISTS scan_logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            input_text TEXT NOT NULL,
-            risk_score INTEGER NOT NULL,
-            verdict TEXT NOT NULL,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-    cur.execute("""
+            report_count INTEGER NOT NULL DEFAULT 1,
+            updated_utc TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS second_opinions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            share_code TEXT NOT NULL UNIQUE,
-            company_claimed TEXT,
-            sender_email TEXT,
+            code TEXT PRIMARY KEY,
+            company TEXT,
+            sender TEXT,
             amount_asked TEXT,
-            red_flags TEXT,
-            status TEXT DEFAULT 'PENDING',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-    cur.executemany(
-        "INSERT OR IGNORE INTO reported_scams (identifier, scam_type) VALUES (?, ?)",
-        [
-            ("hr.jobs@okaxis", "Fake Registration Fee"),
-            ("careers-infosys-hr.in", "Spoofed Domain"),
-        ],
+            flags TEXT,
+            status TEXT NOT NULL DEFAULT 'PENDING',
+            created_utc TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS scans (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            excerpt TEXT NOT NULL,
+            score INTEGER NOT NULL,
+            verdict TEXT NOT NULL,
+            card_code TEXT,
+            created_utc TEXT NOT NULL
+        );
+        """
     )
     conn.commit()
     conn.close()
 
 
-def scan_job_message(text):
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def scan_job_message(message: str, company: str = "", sender: str = "", amount_asked: str = "") -> dict:
+    text = message.strip()
+    lower = text.lower()
+    flags: list[str] = []
     score = 0
-    flags = []
-    lower_text = text.lower()
 
-    big_companies = ["tcs", "infosys", "wipro", "amazon", "google", "microsoft", "flipkart"]
-    free_emails = re.findall(r"[\w\.-]+@(gmail|yahoo|hotmail|outlook)\.com", lower_text)
-    if free_emails and any(comp in lower_text for comp in big_companies):
-        score += 35
-        flags.append("Uses a free personal email while mentioning a major company.")
+    major_companies = ("infosys", "wipro", "tcs", "accenture", "google", "amazon", "microsoft")
+    free_domains = ("@gmail.", "@yahoo.", "@outlook.", "@okaxis", "@okicici", "@ybl", "@paytm")
+    if any(c in lower for c in major_companies) and (
+        any(d in sender.lower() for d in free_domains) or any(d in lower for d in free_domains)
+    ):
+        score += 25
+        flags.append("Uses a free personal email or UPI handle while mentioning a major company.")
 
-    fee_patterns = [
-        r"registration fee", r"security deposit", r"laptop charge",
-        r"training fee", r"refundable fee", r"task recharge", r"slot fee",
-    ]
-    matched_fees = [p for p in fee_patterns if re.search(p, lower_text)]
-    if matched_fees:
-        score += 40
-        flags.append(f"Asks for upfront money/fee: {', '.join(matched_fees)}.")
+    if amount_asked.strip() or re.search(r"(₹|rs\.?|inr|\$)\s*\d+|registration\s*fee|refundable\s*deposit|processing\s*fee", lower):
+        score += 30
+        label = amount_asked.strip() or "registration fee"
+        flags.append(f"Asks for upfront money/fee: {label}.")
 
-    task_patterns = [
-        r"like youtube videos", r"rate hotels", r"no interview",
-        r"part[- ]time.*₹\s?\d{3,4}/day", r"daily income",
-    ]
-    if any(re.search(p, lower_text) for p in task_patterns):
-        score += 35
+    if re.search(r"(no interview|task scam|daily income|per day|earn ₹|telegram|whatsapp\s*hr)", lower):
+        score += 25
         flags.append("Contains common task-scam or unrealistic daily-pay promises.")
 
-    urgency_patterns = [
-        r"within \d+ hours", r"pay immediately", r"offer expires today", r"limited slots",
-    ]
-    if any(re.search(p, lower_text) for p in urgency_patterns):
-        score += 15
+    if re.search(r"(urgent|immediately|within\s*\d+\s*hours|last\s*chance|hurry)", lower):
+        score += 20
         flags.append("Uses urgency pressure to rush your decision.")
 
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute("SELECT identifier, scam_type, report_count FROM reported_scams")
-    for identifier, scam_type, report_count in cur.fetchall():
-        if identifier.lower() in lower_text:
-            score += 50
+    db = get_db()
+    rows = db.execute("SELECT identifier, scam_type, report_count FROM blacklist").fetchall()
+    haystack = f"{lower} {sender.lower()} {company.lower()}"
+    for row in rows:
+        ident = row["identifier"].lower()
+        if ident and ident in haystack:
+            score += 35
             flags.append(
-                f"BLACKLIST MATCH: '{identifier}' reported {report_count} time(s) for {scam_type}."
+                f"BLACKLIST MATCH: '{row['identifier']}' reported {row['report_count']} time(s) for {row['scam_type']}."
             )
 
     score = min(score, 100)
-    verdict = "HIGH RISK" if score >= 60 else ("SUSPICIOUS" if score >= 30 else "SAFE")
+    if score >= 60:
+        verdict = "HIGH RISK"
+    elif score >= 30:
+        verdict = "SUSPICIOUS"
+    else:
+        verdict = "SAFE"
 
-    cur.execute(
-        "INSERT INTO scan_logs (input_text, risk_score, verdict) VALUES (?, ?, ?)",
-        (text, score, verdict),
-    )
-    conn.commit()
-    conn.close()
-
-    return {"risk_score": score, "verdict": verdict, "flags": flags}
+    return {"score": score, "verdict": verdict, "flags": flags}
 
 
-def fetch_dashboard_data():
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM scan_logs ORDER BY id DESC LIMIT 10")
-    scan_logs = cur.fetchall()
-    cur.execute("SELECT * FROM reported_scams ORDER BY report_count DESC, identifier ASC")
-    blacklist = cur.fetchall()
-    conn.close()
-    return scan_logs, blacklist
-
-
-def render_home(message=None, result=None, notice=None):
-    init_sqlite_db()
-    scan_logs, blacklist = fetch_dashboard_data()
-    return render_template_string(
-        HTML_TEMPLATE,
-        message=message,
-        result=result,
-        notice=notice,
-        scan_logs=scan_logs,
-        blacklist=blacklist,
+def build_1930_draft(company: str, sender: str, amount_asked: str, result: dict, card_code: str, excerpt: str) -> str:
+    flags_text = " | ".join(result["flags"]) if result["flags"] else "None"
+    return (
+        "NATIONAL CYBERCRIME HELPLINE (1930) - INCIDENT DRAFT\n"
+        f"Generated (UTC): {utc_now()}\n"
+        f"Second Opinion Card: {card_code}\n"
+        f"Verdict: {result['verdict']} ({result['score']}/100)\n"
+        f"Company Claimed: {company or 'Not specified'}\n"
+        f"Sender / Identifier: {sender or 'Not specified'}\n"
+        f"Amount Requested: {amount_asked or 'Not specified'}\n"
+        f"Red Flags: {flags_text}\n"
+        f"Message Excerpt: {excerpt}\n"
     )
 
 
-@app.route("/", methods=["GET"])
-def home():
-    notice = request.args.get("notice")
-    return render_home(notice=notice)
+@app.route("/")
+def index():
+    db = get_db()
+    scans = db.execute("SELECT * FROM scans ORDER BY id DESC LIMIT 20").fetchall()
+    blacklist = db.execute("SELECT * FROM blacklist ORDER BY report_count DESC, id DESC").fetchall()
+    return render_template_string(INDEX_HTML, scans=scans, blacklist=blacklist)
 
 
 @app.route("/scan", methods=["POST"])
-def scan():
-    message = request.form["message"]
-    result = scan_job_message(message)
-    return render_home(message=message, result=result)
+def scan_message():
+    message = request.form.get("message", "").strip()
+    company = request.form.get("company", "").strip()
+    sender = request.form.get("sender", "").strip()
+    amount_asked = request.form.get("amount_asked", "").strip()
+
+    if not message:
+        return redirect(url_for("index"))
+
+    result = scan_job_message(message, company=company, sender=sender, amount_asked=amount_asked)
+    card_code = secrets.token_hex(4).upper()
+    now = utc_now()
+    excerpt = message[:120] + ("..." if len(message) > 120 else "")
+
+    db = get_db()
+    db.execute(
+        """
+        INSERT INTO second_opinions (code, company, sender, amount_asked, flags, status, created_utc)
+        VALUES (?, ?, ?, ?, ?, 'PENDING', ?)
+        """,
+        (card_code, company, sender, amount_asked, " | ".join(result["flags"]), now),
+    )
+    db.execute(
+        """
+        INSERT INTO scans (excerpt, score, verdict, card_code, created_utc)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (excerpt, result["score"], result["verdict"], card_code, now),
+    )
+    db.commit()
+
+    draft_text = build_1930_draft(company, sender, amount_asked, result, card_code, excerpt)
+    return render_template_string(SCAN_RESULT_HTML, result=result, card_code=card_code, draft_text=draft_text)
+
+
+@app.route("/second-opinion", methods=["GET", "POST"])
+def second_opinion_new():
+    if request.method == "POST":
+        code = secrets.token_hex(4).upper()
+        db = get_db()
+        db.execute(
+            """
+            INSERT INTO second_opinions (code, company, sender, amount_asked, flags, status, created_utc)
+            VALUES (?, ?, ?, ?, ?, 'PENDING', ?)
+            """,
+            (
+                code,
+                request.form.get("company", "").strip(),
+                request.form.get("sender", "").strip(),
+                request.form.get("amount_asked", "").strip(),
+                request.form.get("flags", "").strip(),
+                utc_now(),
+            ),
+        )
+        db.commit()
+        return redirect(url_for("view_opinion", code=code))
+    return render_template_string(OPINION_NEW_HTML)
+
+
+@app.route("/opinion")
+def opinion_lookup():
+    code = request.args.get("code", "").strip().upper()
+    if not code:
+        return redirect(url_for("index"))
+    return redirect(url_for("view_opinion", code=code))
+
+
+@app.route("/opinion/<code>")
+def view_opinion(code: str):
+    db = get_db()
+    card = db.execute("SELECT * FROM second_opinions WHERE code = ?", (code.upper(),)).fetchone()
+    if card is None:
+        return "Second Opinion card not found.", 404
+    return render_template_string(OPINION_HTML, card=card)
+
+
+@app.route("/opinion/<code>/status", methods=["POST"])
+def update_opinion_status(code: str):
+    status = request.form.get("status", "PENDING").upper()
+    if status not in {"PENDING", "SCAM", "SAFE"}:
+        status = "PENDING"
+    db = get_db()
+    db.execute("UPDATE second_opinions SET status = ? WHERE code = ?", (status, code.upper()))
+    db.commit()
+    return redirect(url_for("view_opinion", code=code.upper()))
 
 
 @app.route("/report-scam", methods=["POST"])
 def report_scam():
-    init_sqlite_db()
-    identifier = request.form["identifier"].strip().lower()
+    identifier = request.form.get("identifier", "").strip().lower()
     scam_type = request.form.get("scam_type", "Fake Registration Fee").strip()
     if not identifier:
-        return redirect(url_for("home", notice="Please enter a valid identifier."))
+        return redirect(url_for("index"))
 
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute("SELECT report_count FROM reported_scams WHERE identifier = ?", (identifier,))
-    existing = cur.fetchone()
+    db = get_db()
+    existing = db.execute("SELECT id, report_count FROM blacklist WHERE identifier = ?", (identifier,)).fetchone()
     if existing:
-        new_count = existing[0] + 1
-        cur.execute(
-            "UPDATE reported_scams SET report_count = ?, scam_type = ? WHERE identifier = ?",
-            (new_count, scam_type, identifier),
+        db.execute(
+            "UPDATE blacklist SET report_count = ?, scam_type = ?, updated_utc = ? WHERE id = ?",
+            (existing["report_count"] + 1, scam_type, utc_now(), existing["id"]),
         )
-        notice = f"Updated '{identifier}' in blacklist (report count: {new_count})."
     else:
-        cur.execute(
-            "INSERT INTO reported_scams (identifier, scam_type, report_count) VALUES (?, ?, 1)",
-            (identifier, scam_type),
+        db.execute(
+            "INSERT INTO blacklist (identifier, scam_type, report_count, updated_utc) VALUES (?, ?, 1, ?)",
+            (identifier, scam_type, utc_now()),
         )
-        notice = f"Added '{identifier}' to shared blacklist."
-    conn.commit()
-    conn.close()
-    return redirect(url_for("home", notice=notice))
+    db.commit()
+    return redirect(url_for("index"))
 
 
-@app.route("/second-opinion", methods=["POST"])
-def create_opinion():
-    init_sqlite_db()
-    code = secrets.token_hex(4).upper()
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute(
-        """
-        INSERT INTO second_opinions
-        (share_code, company_claimed, sender_email, amount_asked, red_flags)
-        VALUES (?, ?, ?, ?, ?)
-        """,
-        (
-            code,
-            request.form["company"],
-            request.form.get("sender", ""),
-            request.form.get("amount", ""),
-            request.form.get("red_flags", ""),
-        ),
+@app.route("/download-draft", methods=["GET", "POST"])
+def download_draft():
+    draft_text = (
+        request.form.get("text", "") if request.method == "POST" else request.args.get("text", "")
+    ).strip() or "No 1930 draft content provided."
+    return Response(
+        draft_text,
+        mimetype="text/plain; charset=utf-8",
+        headers={"Content-Disposition": "attachment; filename=offerguard_1930_draft.txt"},
     )
-    conn.commit()
-    conn.close()
-    return redirect(url_for("view_opinion", code_val=code))
-
-
-@app.route("/opinion", methods=["GET"])
-def opinion_lookup():
-    code = request.args.get("code", "").strip().upper()
-    return redirect(url_for("view_opinion", code_val=code))
-
-
-@app.route("/opinion/<code_val>", methods=["GET"])
-def view_opinion(code_val):
-    init_sqlite_db()
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    cur = conn.cursor()
-    cur.execute("SELECT * FROM second_opinions WHERE share_code = ?", (code_val.upper(),))
-    card = cur.fetchone()
-    conn.close()
-    if not card:
-        return "Card not found.", 404
-    return render_template_string(OPINION_TEMPLATE, card=card)
-
-
-@app.route("/opinion/<code_val>/status", methods=["POST"])
-def update_opinion_status(code_val):
-    status = request.form["status"]
-    if status not in ("SAFE", "SCAM", "PENDING"):
-        return "Invalid status", 400
-    conn = sqlite3.connect(DB_PATH)
-    cur = conn.cursor()
-    cur.execute(
-        "UPDATE second_opinions SET status = ? WHERE share_code = ?",
-        (status, code_val.upper()),
-    )
-    conn.commit()
-    conn.close()
-    return redirect(url_for("view_opinion", code_val=code_val.upper()))
 
 
 if __name__ == "__main__":
-    init_sqlite_db()
-    app.run(debug=True)
+    init_db()
+    app.run(host="127.0.0.1", port=5000, debug=True)
