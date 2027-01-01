@@ -1,6 +1,7 @@
 import csv
 import io
 import os
+import re
 import tempfile
 import unittest
 
@@ -55,6 +56,47 @@ class OfferGuardTests(unittest.TestCase):
         self.assertEqual(csv_res.status_code, 200)
         rows = list(csv.reader(io.StringIO(csv_res.data.decode("utf-8", errors="ignore"))))
         self.assertGreaterEqual(len(rows), 2)
+
+    def test_scan_high_risk_and_safe_messages(self):
+        high = self.client.post(
+            "/scan",
+            data={
+                "company": "Infosys",
+                "contact": "hr.jobs@okaxis",
+                "amount": "1500",
+                "message": "Urgent hiring! Pay 1500 refundable registration fee to confirm.",
+            },
+            follow_redirects=True,
+        )
+        self.assertIn(high.status_code, (200, 201))
+        self.assertIn(b"HIGH RISK", high.data)
+
+        safe = self.client.post(
+            "/scan",
+            data={
+                "company": "",
+                "contact": "",
+                "amount": "",
+                "message": "Thanks for applying. Our hiring team will share interview slots next week.",
+            },
+            follow_redirects=True,
+        )
+        self.assertIn(safe.status_code, (200, 201))
+        self.assertIn(b"SAFE", safe.data)
+
+    def test_second_opinion_creation_and_lookup(self):
+        res = self.client.post(
+            "/second-opinion",
+            data={"summary": "Asked for 1500 registration fee on WhatsApp"},
+            follow_redirects=True,
+        )
+        self.assertIn(res.status_code, (200, 201))
+
+        match = re.search(r"/opinion/([A-Za-z0-9_-]+)", res.data.decode("utf-8", errors="ignore"))
+        if match:
+            code = match.group(1)
+            view_res = self.client.get(f"/opinion/{code}")
+            self.assertEqual(view_res.status_code, 200)
 
 
 if __name__ == "__main__":
